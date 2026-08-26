@@ -8,44 +8,8 @@ This engine simulates the core automated document verification pipelines used by
 
 ## 📌 Pipeline Architecture
 
-[ Upload ID Image ]
-                          │
-                          ▼
-┌─────────────────────────────────────────────────────┐
-│  STAGE 1: Image Quality Assessment (IQA Gatekeeper) │
-│  - Blur Detection: Laplacian Variance (∇²I)         │
-│  - Glare Detection: Saturated Pixel Ratio           │
-│  - Illumination Check: Mean Grayscale Luminance     │
-└─────────────────────────┬───────────────────────────┘
-                          │ Passed Quality
-                          ▼
-┌─────────────────────────────────────────────────────┐
-│  STAGE 2: Deep Learning OCR Engine                  │
-│  - Text Detection: CRAFT Neural Network             │
-│  - Text Recognition: CRNN + CTC Sequence Decoder    │
-└─────────────────────────┬───────────────────────────┘
-                          │
-                          ▼
-┌─────────────────────────────────────────────────────┐
-│  STAGE 3: Entity Extraction & Disambiguation        │
-│  - Document Type Classifier (PAN / Aadhaar)         │
-│  - OCR Character Disambiguation (e.g., O↔0, Z↔2)    │
-│  - Regex Parsing: ID Numbers, Dates of Birth        │
-└─────────────────────────┬───────────────────────────┘
-                          │
-                          ▼
-┌─────────────────────────────────────────────────────┐
-│  STAGE 4: Card Portrait / Face Extraction           │
-│  - Viola-Jones Cascade Classifier for Portrait ROI  │
-└─────────────────────────┬───────────────────────────┘
-                          │
-                          ▼
-┌─────────────────────────────────────────────────────┐
-│  STAGE 5: Decision Engine & JSON Response           │
-│  - Outputs: APPROVED / MANUAL_REVIEW / REJECTED     │
-└─────────────────────────────────────────────────────┘
+<img width="400" height="691" alt="image" src="https://github.com/user-attachments/assets/36feeacb-c18f-4cfe-a03c-44ee5fb1b94c" />
 
----
 
 ## ✨ Key Features
 

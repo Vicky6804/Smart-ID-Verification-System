@@ -1,10 +1,23 @@
-fastapi
-uvicorn
-torch
-torchvision
-numpy
-python-multipart
-opencv-python-headless
-easyocr
-pillow
-pydantic
+# Core Numerical & Image Processing (Locked to NumPy 1.x)
+numpy==1.26.4
+opencv-python-headless==4.10.0.84
+Pillow==10.2.0
+
+# Deep Learning Frameworks
+torch==2.2.2
+torchvision==0.17.2
+torchaudio==2.2.2
+
+# Biometrics & OCR Engines
+facenet-pytorch==2.6.0
+easyocr==1.7.1
+
+# Backend & Web Microservice
+fastapi==0.110.0
+uvicorn[standard]==0.28.0
+python-multipart==0.0.9
+pydantic==2.6.4
+
+# Frontend Dashboard & HTTP Client
+streamlit==1.32.0
+requests==2.31.0

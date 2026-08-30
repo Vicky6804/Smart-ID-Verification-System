@@ -1,78 +1,341 @@
 import streamlit as st
 import requests
 
-st.set_page_config(page_title="Smart ID Verification Engine", layout="wide", page_icon="🪪")
+API_URL = "http://127.0.0.1:8000"
 
-st.title("🪪 Smart ID Verification & Biometric Match Engine")
-st.write("AI Document Intelligence • 1:1 Deep Biometrics (MTCNN + FaceNet) • Checksums")
+st.set_page_config(
+    page_title="Smart ID Verification Engine",
+    layout="wide",
+    page_icon="🪪"
+)
+
+st.title("🪪 Smart ID Verification Engine")
+
+st.caption(
+    "Document Detection • Document Classification • OCR • "
+    "Face Verification • Quality Analysis"
+)
+
+# --------------------------------------------------
+# Upload Section
+# --------------------------------------------------
 
 col1, col2 = st.columns(2)
 
 with col1:
     st.subheader("1. Upload ID Document")
-    id_file = st.file_uploader("Upload PAN / Aadhaar Card", type=["jpg", "jpeg", "png"], key="id_card")
+
+    id_file = st.file_uploader(
+        "Aadhaar / PAN / Passport / Driving License",
+        type=["jpg", "jpeg", "png", "tif", "tiff"],
+        key="id_card"
+    )
+
     if id_file:
-        st.image(id_file, caption="Target ID Card", use_column_width=True)
+        st.image(
+            id_file,
+            caption="Uploaded ID Document",
+            use_column_width=True
+        )
+
 
 with col2:
-    st.subheader("2. Upload Live Selfie")
-    selfie_file = st.file_uploader("Upload User Selfie / Portrait", type=["jpg", "jpeg", "png"], key="selfie")
+    st.subheader("2. Upload Selfie (Optional)")
+
+    selfie_file = st.file_uploader(
+        "Upload selfie for biometric verification",
+        type=["jpg", "jpeg", "png"],
+        key="selfie"
+    )
+
     if selfie_file:
-        st.image(selfie_file, caption="Live User Capture", use_column_width=True)
+        st.image(
+            selfie_file,
+            caption="Uploaded Selfie",
+            use_column_width=True
+        )
+
 
 st.markdown("---")
 
-if st.button("🚀 Run Identity Verification Pipeline", type="primary", use_container_width=True):
+
+# --------------------------------------------------
+# Run Pipeline
+# --------------------------------------------------
+
+if st.button(
+    "🚀 Run Verification Pipeline",
+    type="primary",
+    use_container_width=True
+):
+
     if not id_file:
-        st.error("Please upload an ID card image.")
+        st.error("Please upload an ID document.")
+
+    # ==================================================
+    # DOCUMENT-ONLY MODE
+    # ==================================================
+
     elif not selfie_file:
-        # Document Only Mode
-        with st.spinner("Processing Document OCR & Quality Checks..."):
+
+        with st.spinner(
+            "Running quality check, document detection, classification and OCR..."
+        ):
+
             id_bytes = id_file.getvalue()
-            res = requests.post(
-                "http://127.0.0.1:8000/verify-id",
-                files={"file": ("card.jpg", id_bytes, id_file.type)}
-            )
-            if res.status_code == 200:
-                data = res.json()
-                st.success(f"Status: **{data.get('status')}**")
-                st.json(data)
-            else:
-                st.error("API error occurred.")
+
+            try:
+                res = requests.post(
+                    f"{API_URL}/verify-id",
+                    files={
+                        "file": (
+                            id_file.name,
+                            id_bytes,
+                            id_file.type
+                        )
+                    },
+                    timeout=120
+                )
+
+                if res.status_code == 200:
+
+                    data = res.json()
+
+                    status = data.get("status", "UNKNOWN")
+
+                    if status == "APPROVED":
+                        st.success("✅ DOCUMENT VERIFIED")
+
+                    elif status == "MANUAL_REVIEW":
+                        st.warning("⚠️ MANUAL REVIEW REQUIRED")
+
+                    else:
+                        st.error(
+                            f"❌ DOCUMENT REJECTED: "
+                            f"{data.get('reason', 'Verification failed')}"
+                        )
+
+                    # -------------------------------
+                    # Document Metrics
+                    # -------------------------------
+
+                    st.subheader("Document Analysis")
+
+                    c1, c2, c3, c4 = st.columns(4)
+
+                    c1.metric(
+                        "Document Type",
+                        data.get("document_type", "UNKNOWN")
+                    )
+
+                    c2.metric(
+                        "Detection Confidence",
+                        data.get(
+                            "document_detection",
+                            {}
+                        ).get(
+                            "confidence",
+                            "N/A"
+                        )
+                    )
+
+                    c3.metric(
+                        "OCR Status",
+                        "PASS"
+                        if data.get(
+                            "checks",
+                            {}
+                        ).get("id_pattern_valid")
+                        else "FAIL"
+                    )
+
+                    c4.metric(
+                        "Quality",
+                        "PASS"
+                        if data.get(
+                            "checks",
+                            {}
+                        ).get("quality_passed")
+                        else "FAIL"
+                    )
+
+                    # -------------------------------
+                    # Extracted Fields
+                    # -------------------------------
+
+                    st.subheader("Extracted Information")
+
+                    extracted = data.get("extracted_data", {})
+
+                    st.json(extracted)
+
+                    # -------------------------------
+                    # Full Debug Information
+                    # -------------------------------
+
+                    with st.expander("View Full Verification Result"):
+                        st.json(data)
+
+                else:
+                    st.error(
+                        f"Backend API Error: {res.status_code}"
+                    )
+
+            except requests.exceptions.RequestException as e:
+                st.error(f"Cannot connect to backend: {e}")
+
+
+    # ==================================================
+    # FULL ID + SELFIE MODE
+    # ==================================================
+
     else:
-        # Full 1:1 Biometric Verification Mode
-        with st.spinner("Running Deep Biometrics (MTCNN + FaceNet) & Document Extraction..."):
+
+        with st.spinner(
+            "Running document verification and biometric face matching..."
+        ):
+
             id_bytes = id_file.getvalue()
             selfie_bytes = selfie_file.getvalue()
 
-            res = requests.post(
-                "http://127.0.0.1:8000/verify-and-match",
-                files={
-                    "id_card": ("id.jpg", id_bytes, id_file.type),
-                    "selfie": ("selfie.jpg", selfie_bytes, selfie_file.type)
-                }
-            )
+            try:
 
-            if res.status_code == 200:
-                data = res.json()
-                status = data.get("status")
+                res = requests.post(
+                    f"{API_URL}/verify-and-match",
+                    files={
+                        "id_card": (
+                            id_file.name,
+                            id_bytes,
+                            id_file.type
+                        ),
 
-                if status == "VERIFIED":
-                    st.success("## ✅ IDENTITY VERIFIED (Face Match Approved)")
+                        "selfie": (
+                            selfie_file.name,
+                            selfie_bytes,
+                            selfie_file.type
+                        )
+                    },
+                    timeout=120
+                )
+
+                if res.status_code == 200:
+
+                    data = res.json()
+
+                    status = data.get("status")
+
+                    if status == "VERIFIED":
+
+                        st.success(
+                            "✅ IDENTITY VERIFIED"
+                        )
+
+                    elif status == "MANUAL_REVIEW":
+
+                        st.warning(
+                            "⚠️ MANUAL REVIEW REQUIRED"
+                        )
+
+                    else:
+
+                        st.error(
+                            f"❌ VERIFICATION FAILED: "
+                            f"{data.get('reason', 'Unknown reason')}"
+                        )
+
+                    # --------------------------------------------------
+                    # Metrics
+                    # --------------------------------------------------
+
+                    biometric = data.get(
+                        "biometric_verification",
+                        {}
+                    )
+
+                    detection = data.get(
+                        "document_detection",
+                        {}
+                    )
+
+                    c1, c2, c3, c4 = st.columns(4)
+
+                    c1.metric(
+                        "Document",
+                        data.get(
+                            "document_type",
+                            "UNKNOWN"
+                        )
+                    )
+
+                    c2.metric(
+                        "Detection Confidence",
+                        detection.get(
+                            "confidence",
+                            "N/A"
+                        )
+                    )
+
+                    c3.metric(
+                        "Face Match",
+                        biometric.get(
+                            "face_match_score",
+                            "N/A"
+                        )
+                    )
+
+                    c4.metric(
+                        "Cosine Similarity",
+                        biometric.get(
+                            "cosine_similarity",
+                            "N/A"
+                        )
+                    )
+
+                    # --------------------------------------------------
+                    # Extracted Fields
+                    # --------------------------------------------------
+
+                    st.subheader(
+                        "Extracted Document Information"
+                    )
+
+                    st.json(
+                        data.get(
+                            "extracted_data",
+                            {}
+                        )
+                    )
+
+                    # --------------------------------------------------
+                    # Verification checks
+                    # --------------------------------------------------
+
+                    st.subheader("Verification Checks")
+
+                    st.json(
+                        data.get(
+                            "checks",
+                            {}
+                        )
+                    )
+
+                    # --------------------------------------------------
+                    # Debug data
+                    # --------------------------------------------------
+
+                    with st.expander(
+                        "View Full API Response"
+                    ):
+                        st.json(data)
+
                 else:
-                    st.error(f"## ❌ IDENTITY REJECTED ({data.get('reason', 'Verification Failed')})")
 
-                # Metrics row
-                c1, c2, c3, c4 = st.columns(4)
-                bio = data.get("biometric_verification", {})
-                ext = data.get("extracted_data", {})
+                    st.error(
+                        f"Backend Server Error: {res.text}"
+                    )
 
-                c1.metric("Biometric Match Score", bio.get("face_match_score", "0%"))
-                c2.metric("Cosine Similarity", bio.get("cosine_similarity", 0.0))
-                c3.metric("Calculated Age", f"{ext.get('calculated_age', 'N/A')} yrs" if ext.get('calculated_age') else "N/A")
-                c4.metric("Document Type", data.get("document_type", "UNKNOWN"))
+            except requests.exceptions.RequestException as e:
 
-                st.subheader("Extracted Entity Details")
-                st.json(data)
-            else:
-                st.error(f"Backend Server Error: {res.text}")
+                st.error(
+                    f"Cannot connect to backend: {e}"
+                )

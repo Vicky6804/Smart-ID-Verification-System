@@ -3,7 +3,7 @@ import numpy as np
 
 
 class QualityChecker:
-    def __init__(self, blur_threshold: float = 50.0, glare_threshold: float = 0.35, dark_threshold: float = 30.0):
+    def __init__(self, blur_threshold: float = 50.0, glare_threshold: float = 0.65, dark_threshold: float = 30.0):
         self.blur_threshold = blur_threshold
         self.glare_threshold = glare_threshold
         self.dark_threshold = dark_threshold

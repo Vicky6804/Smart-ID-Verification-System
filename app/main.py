@@ -3,6 +3,8 @@ import traceback
 from app.quality_check import QualityChecker
 from app.ocr_engine import DocumentOCREngine
 from app.face_matcher import FaceMatcher
+# from app.document_detector import DocumentDetector
+from app.document_classifier import DocumentClassifier
 
 app = FastAPI(title="Smart ID Verification Engine", version="3.0.0")
 
@@ -10,6 +12,9 @@ app = FastAPI(title="Smart ID Verification Engine", version="3.0.0")
 quality_checker = QualityChecker()
 ocr_engine = DocumentOCREngine(languages=['en'])
 face_matcher = FaceMatcher()
+# document_detector=DocumentDetector("models/document_detect.pt")
+document_classifier = DocumentClassifier("models/best_document_classifier.pth")
+
 
 
 @app.post("/verify-id")
@@ -30,6 +35,21 @@ async def verify_id(file: UploadFile = File(...)):
             }
 
         img_cv = qc_result["image_cv"]
+        # detection=document_detector.detect(img_cv)
+
+        # if not detection["detected"]:
+        #     return {
+        #         "status":"REJECTED",
+        #         "reason":"No documents detected"
+        #     }
+
+        # document_img=detection["crop"]
+        document_img=img_cv
+
+        classification = document_classifier.classify(document_img)
+
+        doc_type = classification["document_type"]
+
         full_text, raw_results = ocr_engine.extract_text(img_cv)
         parsed_fields = ocr_engine.parse_fields(full_text, raw_results)
         

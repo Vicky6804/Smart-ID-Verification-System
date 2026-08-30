@@ -2,3 +2,8 @@
 data/
 Quality check values.png
 venv/
+test/
+
+# Trained model weights
+models/*.pt
+models/*.pth

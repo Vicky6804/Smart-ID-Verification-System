@@ -19,13 +19,38 @@ class PANParser:
         "INDIA",
         "PERMANENT ACCOUNT",
         "NUMBER CARD",
-        "SIGNATURE"
+        "SIGNATURE",
+        "DATE OF BIRTH",
+        "BIRTH"
     ]
 
     def _normalize(self, text):
-        return " ".join(text.upper().strip().split())
+        return " ".join(
+            text.upper().strip().split()
+        )
+
+    def _clean_label(self, text):
+        """
+        Converts:
+        /Name
+        नाम / Name
+        NAME:
+        -> NAME
+        """
+        text = text.upper()
+
+        text = re.sub(
+            r"[^A-Z ]",
+            " ",
+            text
+        )
+
+        return " ".join(
+            text.split()
+        )
 
     def _is_noise(self, text):
+
         text = self._normalize(text)
 
         return any(
@@ -34,10 +59,6 @@ class PANParser:
         )
 
     def _sort_results(self, raw_results):
-        """
-        Sort OCR results from top-to-bottom,
-        then left-to-right.
-        """
 
         def position(item):
 
@@ -46,19 +67,42 @@ class PANParser:
             if not box:
                 return (0, 0)
 
-            # PaddleOCR may return [x1,y1,x2,y2]
-            if len(box) == 4 and isinstance(box[0], (int, float)):
+            # Format:
+            # [x1, y1, x2, y2]
+            if (
+                len(box) == 4
+                and isinstance(
+                    box[0],
+                    (int, float)
+                )
+            ):
+
                 x1, y1, _, _ = box
+
                 return (y1, x1)
 
-            # Or [[x,y], [x,y], ...]
-            xs = [p[0] for p in box]
-            ys = [p[1] for p in box]
+            # Format:
+            # [[x,y], [x,y], ...]
+            try:
 
-            return (
-                min(ys),
-                min(xs)
-            )
+                xs = [
+                    point[0]
+                    for point in box
+                ]
+
+                ys = [
+                    point[1]
+                    for point in box
+                ]
+
+                return (
+                    min(ys),
+                    min(xs)
+                )
+
+            except Exception:
+
+                return (0, 0)
 
         return sorted(
             raw_results,
@@ -73,11 +117,18 @@ class PANParser:
 
         for i in range(
             start_index + 1,
-            min(start_index + 4, len(lines))
+            min(
+                start_index + 5,
+                len(lines)
+            )
         ):
 
             text = self._normalize(
                 lines[i]["text"]
+            )
+
+            cleaned = self._clean_label(
+                text
             )
 
             if not text:
@@ -86,14 +137,31 @@ class PANParser:
             if self._is_noise(text):
                 continue
 
-            if "NAME" in text:
+            # Skip labels
+            if "NAME" in cleaned:
                 continue
 
-            if "BIRTH" in text:
+            if "FATHER" in cleaned:
                 continue
+
+            if "BIRTH" in cleaned:
+                continue
+
+            # Skip PAN number
+            compact = re.sub(
+                r"[^A-Z0-9]",
+                "",
+                text
+            )
 
             if self.PAN_PATTERN.search(
-                text.replace(" ", "")
+                compact
+            ):
+                continue
+
+            # Skip DOB
+            if self.DOB_PATTERN.search(
+                text
             ):
                 continue
 
@@ -101,7 +169,11 @@ class PANParser:
 
         return None
 
-    def parse(self, full_text, raw_results):
+    def parse(
+        self,
+        full_text,
+        raw_results
+    ):
 
         lines = self._sort_results(
             raw_results
@@ -129,7 +201,6 @@ class PANParser:
                 item["text"]
             )
 
-            # OCR sometimes inserts spaces
             compact = re.sub(
                 r"[^A-Z0-9]",
                 "",
@@ -145,14 +216,16 @@ class PANParser:
                 pan_number = match.group()
 
                 pan_confidence = round(
-                    item["confidence"],
+                    float(
+                        item["confidence"]
+                    ),
                     4
                 )
 
                 break
 
         # --------------------------------
-        # DOB
+        # DATE OF BIRTH
         # --------------------------------
 
         for item in lines:
@@ -170,7 +243,9 @@ class PANParser:
                 dob = match.group()
 
                 dob_confidence = round(
-                    item["confidence"],
+                    float(
+                        item["confidence"]
+                    ),
                     4
                 )
 
@@ -180,15 +255,17 @@ class PANParser:
         # FATHER NAME
         # --------------------------------
 
-        for index, item in enumerate(lines):
+        for index, item in enumerate(
+            lines
+        ):
 
-            text = self._normalize(
+            cleaned = self._clean_label(
                 item["text"]
             )
 
             if (
-                "FATHER" in text
-                and "NAME" in text
+                "FATHER" in cleaned
+                and "NAME" in cleaned
             ):
 
                 result = self._next_valid_line(
@@ -198,12 +275,17 @@ class PANParser:
 
                 if result:
 
-                    father_name = result[
-                        "text"
-                    ].strip()
+                    father_name = (
+                        result["text"]
+                        .strip()
+                    )
 
                     father_confidence = round(
-                        result["confidence"],
+                        float(
+                            result[
+                                "confidence"
+                            ]
+                        ),
                         4
                     )
 
@@ -213,55 +295,76 @@ class PANParser:
         # PERSON NAME
         # --------------------------------
 
-        for index, item in enumerate(lines):
+        for index, item in enumerate(
+            lines
+        ):
 
-            text = self._normalize(
-                item["text"]
+            original_text = item["text"]
+
+            cleaned = self._clean_label(
+                original_text
             )
 
+            # Match:
+            # Name
+            # /Name
+            # नाम / Name
+            # NAME:
             if (
-                text == "NAME"
-                or text.startswith("NAME ")
+                "NAME" in cleaned
+                and "FATHER" not in cleaned
             ):
 
-                # Don't confuse Father's Name
-                if "FATHER" in text:
-                    continue
-
-                # Example:
-                # NAME VIGNESH M
-
+                # Case:
+                # "Name Vignesh Kumar"
                 remaining = re.sub(
-                    r"^NAME[:\s]*",
+                    r".*?\bNAME\b[:\s/-]*",
                     "",
-                    item["text"],
+                    original_text,
                     flags=re.IGNORECASE
                 ).strip()
 
-                if remaining:
+                # If actual name exists
+                # on same OCR line
+                if (
+                    remaining
+                    and len(remaining) > 2
+                ):
 
                     name = remaining
 
                     name_confidence = round(
-                        item["confidence"],
+                        float(
+                            item[
+                                "confidence"
+                            ]
+                        ),
                         4
                     )
 
                 else:
 
-                    result = self._next_valid_line(
-                        lines,
-                        index
+                    # Otherwise find text below
+                    result = (
+                        self._next_valid_line(
+                            lines,
+                            index
+                        )
                     )
 
                     if result:
 
-                        name = result[
-                            "text"
-                        ].strip()
+                        name = (
+                            result["text"]
+                            .strip()
+                        )
 
                         name_confidence = round(
-                            result["confidence"],
+                            float(
+                                result[
+                                    "confidence"
+                                ]
+                            ),
                             4
                         )
 
@@ -273,22 +376,27 @@ class PANParser:
 
             "pan_number": {
                 "value": pan_number,
-                "confidence": pan_confidence,
-                "valid": pan_number is not None
+                "confidence":
+                    pan_confidence,
+                "valid":
+                    pan_number is not None
             },
 
             "name": {
                 "value": name,
-                "confidence": name_confidence
+                "confidence":
+                    name_confidence
             },
 
             "father_name": {
                 "value": father_name,
-                "confidence": father_confidence
+                "confidence":
+                    father_confidence
             },
 
             "dob": {
                 "value": dob,
-                "confidence": dob_confidence
+                "confidence":
+                    dob_confidence
             }
         }

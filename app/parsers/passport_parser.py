@@ -1,294 +1,310 @@
 import re
+from datetime import datetime
 
 
-class PANParser:
+class PassportParser:
 
-    PAN_PATTERN = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")
-
-    DOB_PATTERN = re.compile(
-        r"\b(0[1-9]|[12][0-9]|3[01])[-/.]"
-        r"(0[1-9]|1[0-2])[-/.]"
-        r"(19|20)\d{2}\b"
-    )
-
-    IGNORE_LINES = [
-        "INCOME TAX",
-        "DEPARTMENT",
-        "GOVT",
-        "GOVERNMENT",
-        "INDIA",
-        "PERMANENT ACCOUNT",
-        "NUMBER CARD",
-        "SIGNATURE"
-    ]
+    PASSPORT_PATTERN = re.compile(r"\b[A-Z][0-9]{7}\b")
+    DATE_PATTERN = re.compile(r"\b\d{2}[A-Z]{3}\d{2}\b")
 
     def _normalize(self, text):
-        return " ".join(text.upper().strip().split())
-
-    def _is_noise(self, text):
-        text = self._normalize(text)
-
-        return any(
-            word in text
-            for word in self.IGNORE_LINES
+        return (
+            text.upper()
+            .replace(" ", "")
+            .replace("«", "<")
+            .strip()
         )
 
-    def _sort_results(self, raw_results):
+    def _find_mrz_lines(self, raw_results):
         """
-        Sort OCR results from top-to-bottom,
-        then left-to-right.
+        Finds likely MRZ lines.
+        Passport MRZ usually contains many '<' characters
+        and is around 44 characters long.
         """
 
-        def position(item):
+        candidates = []
 
-            box = item.get("box", [])
-
-            if not box:
-                return (0, 0)
-
-            # PaddleOCR may return [x1,y1,x2,y2]
-            if len(box) == 4 and isinstance(box[0], (int, float)):
-                x1, y1, _, _ = box
-                return (y1, x1)
-
-            # Or [[x,y], [x,y], ...]
-            xs = [p[0] for p in box]
-            ys = [p[1] for p in box]
-
-            return (
-                min(ys),
-                min(xs)
-            )
-
-        return sorted(
-            raw_results,
-            key=position
-        )
-
-    def _next_valid_line(
-        self,
-        lines,
-        start_index
-    ):
-
-        for i in range(
-            start_index + 1,
-            min(start_index + 4, len(lines))
-        ):
+        for item in raw_results:
 
             text = self._normalize(
-                lines[i]["text"]
+                item["text"]
             )
 
-            if not text:
-                continue
+            if "<" in text and len(text) >= 30:
 
-            if self._is_noise(text):
-                continue
+                candidates.append({
+                    "text": text,
+                    "confidence": float(
+                        item["confidence"]
+                    )
+                })
 
-            if "NAME" in text:
-                continue
+        return candidates
 
-            if "BIRTH" in text:
-                continue
+    def _parse_mrz_date(self, value):
+        """
+        MRZ date format:
+        YYMMDD
+        """
 
-            if self.PAN_PATTERN.search(
-                text.replace(" ", "")
-            ):
-                continue
+        if not value or len(value) != 6:
+            return None
 
-            return lines[i]
+        try:
 
-        return None
+            yy = int(value[:2])
+            mm = int(value[2:4])
+            dd = int(value[4:6])
+
+            current_year = datetime.now().year % 100
+
+            # DOB logic:
+            # 95 -> 1995
+            # 05 -> 2005
+            century = (
+                1900
+                if yy > current_year
+                else 2000
+            )
+
+            return f"{dd:02d}/{mm:02d}/{century + yy}"
+
+        except Exception:
+            return None
 
     def parse(self, full_text, raw_results):
 
-        lines = self._sort_results(
+        passport_number = None
+        passport_confidence = None
+
+        surname = None
+        given_names = None
+
+        nationality = None
+
+        dob = None
+        expiry_date = None
+
+        gender = None
+
+        mrz_valid = False
+
+        # --------------------------------
+        # Find MRZ
+        # --------------------------------
+
+        mrz_lines = self._find_mrz_lines(
             raw_results
         )
 
-        pan_number = None
-        pan_confidence = None
-
-        dob = None
-        dob_confidence = None
-
-        name = None
-        name_confidence = None
-
-        father_name = None
-        father_confidence = None
-
         # --------------------------------
-        # PAN NUMBER
+        # Standard passport MRZ = 2 lines
         # --------------------------------
 
-        for item in lines:
+        if len(mrz_lines) >= 2:
 
-            text = self._normalize(
-                item["text"]
-            )
+            line1 = mrz_lines[-2]["text"]
+            line2 = mrz_lines[-1]["text"]
 
-            # OCR sometimes inserts spaces
-            compact = re.sub(
-                r"[^A-Z0-9]",
-                "",
-                text
-            )
+            # --------------------------------
+            # LINE 1
+            #
+            # P<IND
+            # SURNAME<<GIVEN<NAMES
+            # --------------------------------
 
-            match = self.PAN_PATTERN.search(
-                compact
-            )
+            if line1.startswith("P<"):
 
-            if match:
+                names_part = line1[5:]
 
-                pan_number = match.group()
-
-                pan_confidence = round(
-                    item["confidence"],
-                    4
+                name_sections = (
+                    names_part.split("<<")
                 )
 
-                break
-
-        # --------------------------------
-        # DOB
-        # --------------------------------
-
-        for item in lines:
-
-            text = self._normalize(
-                item["text"]
-            )
-
-            match = self.DOB_PATTERN.search(
-                text
-            )
-
-            if match:
-
-                dob = match.group()
-
-                dob_confidence = round(
-                    item["confidence"],
-                    4
+                surname = (
+                    name_sections[0]
+                    .replace("<", " ")
+                    .strip()
                 )
 
-                break
+                if len(name_sections) > 1:
 
-        # --------------------------------
-        # FATHER NAME
-        # --------------------------------
+                    given_names = (
+                        name_sections[1]
+                        .replace("<", " ")
+                        .strip()
+                    )
 
-        for index, item in enumerate(lines):
+            # --------------------------------
+            # LINE 2
+            #
+            # passport number
+            # nationality
+            # DOB
+            # gender
+            # expiry
+            # --------------------------------
 
-            text = self._normalize(
-                item["text"]
-            )
+            if len(line2) >= 28:
 
-            if (
-                "FATHER" in text
-                and "NAME" in text
-            ):
-
-                result = self._next_valid_line(
-                    lines,
-                    index
+                raw_passport = (
+                    line2[0:9]
+                    .replace("<", "")
                 )
 
-                if result:
+                if raw_passport:
 
-                    father_name = result[
-                        "text"
-                    ].strip()
+                    passport_number = (
+                        raw_passport
+                    )
 
-                    father_confidence = round(
-                        result["confidence"],
+                    passport_confidence = round(
+                        mrz_lines[-1][
+                            "confidence"
+                        ],
                         4
                     )
 
-                break
+                nationality = (
+                    line2[10:13]
+                    .replace("<", "")
+                )
+
+                dob_raw = line2[13:19]
+
+                dob = self._parse_mrz_date(
+                    dob_raw
+                )
+
+                gender_raw = line2[20:21]
+
+                if gender_raw == "M":
+                    gender = "MALE"
+
+                elif gender_raw == "F":
+                    gender = "FEMALE"
+
+                expiry_raw = line2[21:27]
+
+                expiry_date = (
+                    self._parse_mrz_date(
+                        expiry_raw
+                    )
+                )
+
+                mrz_valid = True
 
         # --------------------------------
-        # PERSON NAME
+        # Fallback passport number
         # --------------------------------
 
-        for index, item in enumerate(lines):
+        if passport_number is None:
 
-            text = self._normalize(
-                item["text"]
-            )
+            for item in raw_results:
 
-            if (
-                text == "NAME"
-                or text.startswith("NAME ")
-            ):
+                text = self._normalize(
+                    item["text"]
+                )
 
-                # Don't confuse Father's Name
-                if "FATHER" in text:
-                    continue
+                match = (
+                    self.PASSPORT_PATTERN
+                    .search(text)
+                )
 
-                # Example:
-                # NAME VIGNESH M
+                if match:
 
-                remaining = re.sub(
-                    r"^NAME[:\s]*",
-                    "",
-                    item["text"],
-                    flags=re.IGNORECASE
-                ).strip()
+                    passport_number = (
+                        match.group()
+                    )
 
-                if remaining:
-
-                    name = remaining
-
-                    name_confidence = round(
-                        item["confidence"],
+                    passport_confidence = round(
+                        float(
+                            item[
+                                "confidence"
+                            ]
+                        ),
                         4
                     )
 
-                else:
+                    break
 
-                    result = self._next_valid_line(
-                        lines,
-                        index
-                    )
+        # --------------------------------
+        # Final name
+        # --------------------------------
 
-                    if result:
+        full_name = None
 
-                        name = result[
-                            "text"
-                        ].strip()
+        if surname and given_names:
 
-                        name_confidence = round(
-                            result["confidence"],
-                            4
-                        )
+            full_name = (
+                f"{given_names} {surname}"
+            )
 
-                break
+        elif surname:
+
+            full_name = surname
 
         return {
 
-            "document_type": "PAN",
+            "document_type": "PASSPORT",
 
-            "pan_number": {
-                "value": pan_number,
-                "confidence": pan_confidence,
-                "valid": pan_number is not None
+            "passport_number": {
+                "value":
+                    passport_number,
+
+                "confidence":
+                    passport_confidence,
+
+                "valid":
+                    passport_number
+                    is not None
             },
 
             "name": {
-                "value": name,
-                "confidence": name_confidence
+                "value":
+                    full_name
             },
 
-            "father_name": {
-                "value": father_name,
-                "confidence": father_confidence
+            "surname": {
+                "value":
+                    surname
+            },
+
+            "given_names": {
+                "value":
+                    given_names
+            },
+
+            "nationality": {
+                "value":
+                    nationality
             },
 
             "dob": {
-                "value": dob,
-                "confidence": dob_confidence
+                "value":
+                    dob
+            },
+
+            "gender": {
+                "value":
+                    gender
+            },
+
+            "expiry_date": {
+                "value":
+                    expiry_date
+            },
+
+            "mrz": {
+                "detected":
+                    len(mrz_lines) >= 2,
+
+                "valid":
+                    mrz_valid,
+
+                "lines": [
+                    item["text"]
+                    for item in mrz_lines
+                ]
             }
         }

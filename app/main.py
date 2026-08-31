@@ -5,15 +5,17 @@ from app.ocr_engine import DocumentOCREngine
 from app.face_matcher import FaceMatcher
 # from app.document_detector import DocumentDetector
 from app.document_classifier import DocumentClassifier
+from app.document_parser import DocumentParser
 
 app = FastAPI(title="Smart ID Verification Engine", version="3.0.0")
 
 # Load models into memory
 quality_checker = QualityChecker()
-ocr_engine = DocumentOCREngine(languages=['en'])
+ocr_engine = DocumentOCREngine()#languages=['en']
 face_matcher = FaceMatcher()
 # document_detector=DocumentDetector("models/document_detect.pt")
 document_classifier = DocumentClassifier("models/best_document_classifier.pth")
+document_parser=DocumentParser()
 
 
 
@@ -50,8 +52,8 @@ async def verify_id(file: UploadFile = File(...)):
 
         doc_type = classification["document_type"]
 
-        full_text, raw_results = ocr_engine.extract_text(img_cv)
-        parsed_fields = ocr_engine.parse_fields(full_text, raw_results)
+        full_text, raw_results = ocr_engine.extract_text(document_img)
+        parsed_fields = document_parser.parse(doc_type,full_text,raw_results)
         
         # Check face via MTCNN
         face_tensor, _ = face_matcher.extract_aligned_face(img_cv)
@@ -62,20 +64,15 @@ async def verify_id(file: UploadFile = File(...)):
 
         return {
             "status": "APPROVED" if is_approved else "MANUAL_REVIEW",
-            "document_type": doc_type,
-            "extracted_data": {
-                "id_number": parsed_fields.get("id_number"),
-                "dob": parsed_fields.get("dob"),
-                "name": parsed_fields.get("name"),
-                "father_name": parsed_fields.get("father_name")
+            "document_classification": {
+            "type": doc_type,
+            "confidence": classification["confidence"],
+            "probabilities": classification["probabilities"]
             },
-            "checks": {
-                "quality_passed": True,
-                "face_detected": face_tensor is not None,
-                "id_pattern_valid": has_id
-            },
+            "extracted_data": parsed_fields,
+            "quality metrics":qc_result["metrics"],
             "raw_text_detected": str(full_text),
-            "quality_metrics": qc_result.get("metrics", {})
+            
         }
 
     except Exception as e:
@@ -92,6 +89,10 @@ async def verify_and_match(id_card: UploadFile = File(...), selfie: UploadFile =
 
         qc_id = quality_checker.inspect(id_bytes, is_selfie=False)
         qc_selfie = quality_checker.inspect(selfie_bytes, is_selfie=True)
+        document_img=qc_id["image_cv"]
+
+        classification = document_classifier.classify(document_img)
+        doc_type = classification["document_type"]
 
         if not bool(qc_id["passed"]):
             return {"status": "REJECTED", "reason": "ID Card failed quality check.", "id_card_quality": qc_id.get("metrics", {})}
@@ -114,8 +115,8 @@ async def verify_and_match(id_card: UploadFile = File(...), selfie: UploadFile =
             }
 
         # 2. OCR Field Extraction
-        full_text, raw_results = ocr_engine.extract_text(qc_id["image_cv"])
-        parsed_fields = ocr_engine.parse_fields(full_text, raw_results)
+        full_text, extracted = ocr_engine.extract_text(qc_id["image_cv"])
+        parsed_fields = document_parser.parse(doc_type,full_text,extracted)
 
         has_id = bool(parsed_fields.get("id_number"))
 

@@ -1,147 +1,570 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException
 import traceback
-from app.quality_check import QualityChecker
-from app.ocr_engine import DocumentOCREngine
-from app.face_matcher import FaceMatcher
-# from app.document_detector import DocumentDetector
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+
 from app.document_classifier import DocumentClassifier
 from app.document_parser import DocumentParser
+from app.face_matcher import FaceMatcher
+from app.ocr_engine import DocumentOCREngine
+from app.quality_check import QualityChecker
+from app.validators.document_validator import DocumentValidator
+from app.verification_engine import VerificationEngine
 
-app = FastAPI(title="Smart ID Verification Engine", version="3.0.0")
 
-# Load models into memory
+app = FastAPI(
+    title="Smart ID Verification Engine",
+    version="3.1.0",
+)
+
+
+# ==================================================
+# LOAD MODELS ONCE
+# ==================================================
+
 quality_checker = QualityChecker()
-ocr_engine = DocumentOCREngine()#languages=['en']
+
+ocr_engine = DocumentOCREngine()
+
 face_matcher = FaceMatcher()
-# document_detector=DocumentDetector("models/document_detect.pt")
-document_classifier = DocumentClassifier("models/best_document_classifier.pth")
-document_parser=DocumentParser()
+
+document_classifier = DocumentClassifier(
+    "models/best_document_classifier.pth"
+)
+
+document_parser = DocumentParser()
+
+document_validator = DocumentValidator()
+
+verification_engine = VerificationEngine()
 
 
+# ==================================================
+# HELPER
+# ==================================================
+
+def get_id_number(
+    parsed_fields: dict,
+    doc_type: str
+) -> str | None:
+
+    if doc_type == "PAN":
+        field = parsed_fields.get(
+            "pan_number",
+            {}
+        )
+
+    elif doc_type == "AADHAAR":
+        field = parsed_fields.get(
+            "aadhaar_number",
+            {}
+        )
+
+    elif doc_type == "PASSPORT":
+        field = parsed_fields.get(
+            "passport_number",
+            {}
+        )
+
+    else:
+        return None
+
+    return field.get("value")
+
+
+# ==================================================
+# DOCUMENT ONLY
+# ==================================================
 
 @app.post("/verify-id")
-async def verify_id(file: UploadFile = File(...)):
-    """Verifies ID card quality, extracts text fields, and detects card portrait."""
-    if not file.content_type.startswith("image/"):
-        raise HTTPException(status_code=400, detail="File must be an image.")
+async def verify_id(
+    file: UploadFile = File(...)
+):
+
+    if (
+        not file.content_type
+        or not file.content_type.startswith("image/")
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="File must be an image."
+        )
 
     try:
-        image_bytes = await file.read()
-        qc_result = quality_checker.inspect(image_bytes, is_selfie=False)
 
-        if not bool(qc_result["passed"]):
+        # --------------------------------
+        # 1. Read image
+        # --------------------------------
+
+        image_bytes = await file.read()
+
+
+        # --------------------------------
+        # 2. Quality check
+        # --------------------------------
+
+        qc_result = quality_checker.inspect(
+            image_bytes,
+            is_selfie=False
+        )
+
+        if not qc_result["passed"]:
+
             return {
                 "status": "REJECTED",
-                "reason": "Image failed quality checks (Blur / Glare / Low Light)",
-                "quality_metrics": qc_result.get("metrics", {})
+                "reason": "Image failed quality checks.",
+                "quality_metrics":
+                    qc_result.get("metrics", {})
             }
 
-        img_cv = qc_result["image_cv"]
-        # detection=document_detector.detect(img_cv)
 
-        # if not detection["detected"]:
-        #     return {
-        #         "status":"REJECTED",
-        #         "reason":"No documents detected"
-        #     }
+        document_img = qc_result["image_cv"]
 
-        # document_img=detection["crop"]
-        document_img=img_cv
 
-        classification = document_classifier.classify(document_img)
+        # --------------------------------
+        # 3. Document classification
+        # --------------------------------
 
-        doc_type = classification["document_type"]
+        classification = (
+            document_classifier.classify(
+                document_img
+            )
+        )
 
-        full_text, raw_results = ocr_engine.extract_text(document_img)
-        parsed_fields = document_parser.parse(doc_type,full_text,raw_results)
-        
-        # Check face via MTCNN
-        face_tensor, _ = face_matcher.extract_aligned_face(img_cv)
+        doc_type = classification[
+            "document_type"
+        ]
 
-        has_id = bool(parsed_fields.get("id_number"))
-        doc_type = str(parsed_fields.get("document_type", "UNKNOWN"))
-        is_approved = bool(has_id and doc_type != "UNKNOWN")
+
+        # --------------------------------
+        # 4. OCR
+        # --------------------------------
+
+        full_text, raw_results = (
+            ocr_engine.extract_text(
+                document_img
+            )
+        )
+
+
+        # --------------------------------
+        # 5. Parse document fields
+        # --------------------------------
+
+        parsed_fields = (
+            document_parser.parse(
+                doc_type,
+                full_text,
+                raw_results
+            )
+        )
+
+
+        # --------------------------------
+        # 6. Validate document
+        # --------------------------------
+
+        validation = (
+            document_validator.validate(
+                doc_type,
+                parsed_fields
+            )
+        )
+
+
+        id_number = get_id_number(
+            parsed_fields,
+            doc_type
+        )
+
+
+        # --------------------------------
+        # 7. Face presence
+        # --------------------------------
+
+        face_tensor, _ = (
+            face_matcher.extract_aligned_face(
+                document_img
+            )
+        )
+
+
+        # --------------------------------
+        # 8. Verification decision
+        # --------------------------------
+
+        decision = (
+            verification_engine.verify_document(
+                quality_passed=True,
+                classification=classification,
+                validation=validation,
+                id_number_found=(
+                    id_number is not None
+                )
+            )
+        )
+
+
+        # --------------------------------
+        # 9. Response
+        # --------------------------------
 
         return {
-            "status": "APPROVED" if is_approved else "MANUAL_REVIEW",
+
+            "status":
+                decision["status"],
+
+            "verification_decision":
+                decision,
+
             "document_classification": {
-            "type": doc_type,
-            "confidence": classification["confidence"],
-            "probabilities": classification["probabilities"]
+
+                "type":
+                    doc_type,
+
+                "confidence":
+                    classification["confidence"],
+
+                "probabilities":
+                    classification["probabilities"]
             },
-            "extracted_data": parsed_fields,
-            "quality metrics":qc_result["metrics"],
-            "raw_text_detected": str(full_text),
-            
+
+            "document_validation":
+                validation,
+
+            "extracted_data":
+                parsed_fields,
+
+            "checks": {
+
+                "quality_passed":
+                    True,
+
+                "document_classified":
+                    classification[
+                        "is_confident"
+                    ],
+
+                "document_valid":
+                    validation[
+                        "document_valid"
+                    ],
+
+                "id_number_found":
+                    id_number is not None,
+
+                "face_detected":
+                    face_tensor is not None
+            },
+
+            "quality_metrics":
+                qc_result["metrics"],
+
+            "raw_text_detected":
+                full_text
         }
 
-    except Exception as e:
-        print("Server Exception:", traceback.format_exc())
-        return {"status": "SERVER_ERROR", "error_detail": str(e)}
 
+    except Exception as e:
+
+        print(
+            "VERIFY-ID ERROR:\n",
+            traceback.format_exc()
+        )
+
+        return {
+            "status": "SERVER_ERROR",
+            "error_detail": str(e)
+        }
+
+
+# ==================================================
+# DOCUMENT + SELFIE
+# ==================================================
 
 @app.post("/verify-and-match")
-async def verify_and_match(id_card: UploadFile = File(...), selfie: UploadFile = File(...)):
-    """1:1 Biometric Verification: Compares ID Card with Live Selfie using MTCNN + FaceNet."""
+async def verify_and_match(
+
+    id_card: UploadFile = File(...),
+
+    selfie: UploadFile = File(...)
+
+):
+
     try:
+
+        # --------------------------------
+        # 1. Read files
+        # --------------------------------
+
         id_bytes = await id_card.read()
+
         selfie_bytes = await selfie.read()
 
-        qc_id = quality_checker.inspect(id_bytes, is_selfie=False)
-        qc_selfie = quality_checker.inspect(selfie_bytes, is_selfie=True)
-        document_img=qc_id["image_cv"]
 
-        classification = document_classifier.classify(document_img)
-        doc_type = classification["document_type"]
+        # --------------------------------
+        # 2. Quality checks
+        # --------------------------------
 
-        if not bool(qc_id["passed"]):
-            return {"status": "REJECTED", "reason": "ID Card failed quality check.", "id_card_quality": qc_id.get("metrics", {})}
+        qc_id = quality_checker.inspect(
+            id_bytes,
+            is_selfie=False
+        )
 
-        if not bool(qc_selfie["passed"]):
-            return {"status": "REJECTED", "reason": "Selfie failed quality check.", "selfie_quality": qc_selfie.get("metrics", {})}
+        qc_selfie = quality_checker.inspect(
+            selfie_bytes,
+            is_selfie=True
+        )
 
-        # 1. Deep Biometric Comparison
-        match_result = face_matcher.compare_faces(qc_id["image_cv"], qc_selfie["image_cv"])
-        if not match_result["is_match"]:
+
+        if not qc_id["passed"]:
+
             return {
                 "status": "REJECTED",
-                "reason": "Biometric face match failed (Face mismatch).",
-                "biometric_verification": {
-                    "face_match_score": match_result["match_score"],
-                    "cosine_similarity": match_result["cosine_similarity"],
-                    "is_same_person": False,
-                    "confidence": match_result["confidence"]
-                }
+
+                "reason":
+                    "ID Card failed quality check.",
+
+                "id_card_quality":
+                    qc_id.get(
+                        "metrics",
+                        {}
+                    )
             }
 
-        # 2. OCR Field Extraction
-        full_text, extracted = ocr_engine.extract_text(qc_id["image_cv"])
-        parsed_fields = document_parser.parse(doc_type,full_text,extracted)
 
-        has_id = bool(parsed_fields.get("id_number"))
+        if not qc_selfie["passed"]:
+
+            return {
+                "status": "REJECTED",
+
+                "reason":
+                    "Selfie failed quality check.",
+
+                "selfie_quality":
+                    qc_selfie.get(
+                        "metrics",
+                        {}
+                    )
+            }
+
+
+        document_img = qc_id[
+            "image_cv"
+        ]
+
+        selfie_img = qc_selfie[
+            "image_cv"
+        ]
+
+
+        # --------------------------------
+        # 3. Document classification
+        # --------------------------------
+
+        classification = (
+            document_classifier.classify(
+                document_img
+            )
+        )
+
+        doc_type = classification[
+            "document_type"
+        ]
+
+
+        # --------------------------------
+        # 4. OCR
+        # --------------------------------
+
+        full_text, raw_results = (
+            ocr_engine.extract_text(
+                document_img
+            )
+        )
+
+
+        # --------------------------------
+        # 5. Parsing
+        # --------------------------------
+
+        parsed_fields = (
+            document_parser.parse(
+                doc_type,
+                full_text,
+                raw_results
+            )
+        )
+
+
+        # --------------------------------
+        # 6. Document validation
+        # --------------------------------
+
+        validation = (
+            document_validator.validate(
+                doc_type,
+                parsed_fields
+            )
+        )
+
+
+        id_number = get_id_number(
+            parsed_fields,
+            doc_type
+        )
+
+
+        # ================================================
+        # 7. FACE MATCH
+        # match_result IS CREATED HERE FIRST
+        # ================================================
+
+        match_result = (
+            face_matcher.compare_faces(
+                document_img,
+                selfie_img
+            )
+        )
+
+
+        # ================================================
+        # 8. FINAL DECISION
+        # ONLY NOW WE USE match_result
+        # ================================================
+
+        decision = (
+            verification_engine.verify_identity(
+
+                quality_passed=True,
+
+                classification=
+                    classification,
+
+                validation=
+                    validation,
+
+                id_number_found=(
+                    id_number is not None
+                ),
+
+                face_result=
+                    match_result
+            )
+        )
+
+
+        # --------------------------------
+        # 9. Response
+        # --------------------------------
 
         return {
-            "status": "VERIFIED" if has_id else "MANUAL_REVIEW",
-            "document_type": parsed_fields.get("document_type"),
-            "extracted_data": {
-                "name": parsed_fields.get("name"),
-                "father_name": parsed_fields.get("father_name"),
-                "id_number": parsed_fields.get("id_number"),
-                "dob": parsed_fields.get("dob")
+
+            "status":
+                decision["status"],
+
+            "verification_decision":
+                decision,
+
+            "document_classification": {
+
+                "type":
+                    doc_type,
+
+                "confidence":
+                    classification["confidence"],
+
+                "probabilities":
+                    classification["probabilities"]
             },
+
+            "document_validation":
+                validation,
+
+            "extracted_data":
+                parsed_fields,
+
+            "checks": {
+
+                "quality_passed":
+                    True,
+
+                "document_classified":
+                    classification[
+                        "is_confident"
+                    ],
+
+                "document_valid":
+                    validation[
+                        "document_valid"
+                    ],
+
+                "id_number_found":
+                    id_number is not None,
+
+                "face_match":
+                    match_result[
+                        "is_match"
+                    ]
+            },
+
             "biometric_verification": {
-                "face_match_score": match_result["match_score"],
-                "cosine_similarity": match_result["cosine_similarity"],
-                "is_same_person": True,
-                "confidence": match_result["confidence"]
+
+                "face_match_score":
+                    match_result[
+                        "match_score"
+                    ],
+
+                "cosine_similarity":
+                    match_result[
+                        "cosine_similarity"
+                    ],
+
+                "is_same_person":
+                    match_result[
+                        "is_match"
+                    ],
+
+                "confidence":
+                    match_result[
+                        "confidence"
+                    ]
+            },
+
+            "quality_metrics": {
+
+                "id_card":
+                    qc_id["metrics"],
+
+                "selfie":
+                    qc_selfie["metrics"]
             }
         }
 
-    except Exception as e:
-        print("Server Exception:", traceback.format_exc())
-        return {"status": "SERVER_ERROR", "error_detail": str(e)}
 
+    except Exception as e:
+
+        print(
+            "VERIFY-AND-MATCH ERROR:\n",
+            traceback.format_exc()
+        )
+
+        return {
+            "status": "SERVER_ERROR",
+            "error_detail": str(e)
+        }
+
+
+# ==================================================
+# RUN SERVER
+# ==================================================
 
 if __name__ == "__main__":
+
     import uvicorn
-    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)
+
+    uvicorn.run(
+        "app.main:app",
+        host="0.0.0.0",
+        port=8000,
+        reload=True
+    )
